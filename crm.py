@@ -1,8 +1,30 @@
-"""Pure formatting, case-insensitive matching and staff account-template parsing."""
+"""Pure formatting, case-insensitive matching, raw command parsing, and staff template helpers."""
+import hashlib
 import html
 import re
 from dataclasses import dataclass
+
 from settings import GAMES, LABELS, TRAFFIC_SOURCES, WORKFLOW
+from telegram_errors import (
+    classify_telegram_error,
+    is_ambiguous_send_error,
+    is_definitive_api_rejection,
+    is_not_closed,
+    is_not_modified,
+    is_permanent_error,
+    is_permission_error,
+    is_profile_message_missing,
+    is_source_message_missing,
+    is_topic_closed,
+    is_topic_definitively_missing,
+    is_topic_missing,
+    is_transient_network_error,
+    is_unreachable_player,
+    normalized_telegram_error,
+    redact_secrets,
+    retry_after_seconds,
+    sanitize_error,
+)
 
 # Account suffixes used by staff; any positive number of consecutive '3's.
 SUFFIX_GAMES = {
@@ -84,12 +106,13 @@ def infer_game(username):
 class CapturedAccount:
     game: str
     username: str
-    password: str
+    password: str | None = None
 
 
 # Require both credential lines to avoid mistaking ordinary messages for accounts.
 _USER_LINE = re.compile(r'^\s*(?:[^\w\n]{0,8}\s*)?(?:user\s*name|username|login\s*id)\s*[:：]\s*(.+?)\s*$', re.I | re.M)
 _PASS_LINE = re.compile(r'^\s*(?:[^\w\n]{0,8}\s*)?(?:pass\s*word|password|passcode)\s*[:：]\s*(.*?)\s*$', re.I | re.M)
+_PASS_LINE_REDACT = re.compile(r'^(\s*(?:[^\w\n]{0,8}\s*)?(?:pass\s*word|password|passcode)\s*[:：]\s*)(.*)$', re.I | re.M)
 _GAME_LINE = re.compile(r'^\s*(?:[^\w\n]{0,8}\s*)?(?:game|platform)\s*[:：]\s*(.+?)\s*$', re.I | re.M)
 
 
@@ -114,6 +137,54 @@ def parse_account_template(text):
         return CapturedAccount(game, username, password)
     except ValueError:
         return None
+
+
+def redact_account_credentials(text):
+    """Mask password lines and secret patterns before any diagnostic or log output."""
+    masked = _PASS_LINE_REDACT.sub(r'\1[REDACTED]', str(text or ''))
+    return redact_secrets(masked)
+
+
+def extract_raw_command_body(text, command='broadcast'):
+    """Extract raw body after /<command>[@BotName], preserving newlines and spacing."""
+    pattern = (
+        r'^/'
+        + re.escape(command)
+        + r'(?:@[A-Za-z0-9_]+)?'
+        + r'(?=\s|$)'
+    )
+    match = re.match(pattern, text or '', flags=re.IGNORECASE)
+    if not match:
+        raise ValueError('Invalid command')
+    return (text or '')[match.end():].lstrip(' \t\r\n')
+
+
+_LABEL_QUOTED_RE = re.compile(
+    r'^--label=(?:"([^"]+)"|\'([^\']+)\')(?:[ \t]*\r?\n|[ \t]+|$)',
+    re.IGNORECASE,
+)
+_LABEL_PLAIN_RE = re.compile(
+    r'^--label=(\S+)(?:[ \t]*\r?\n|[ \t]+|$)',
+    re.IGNORECASE,
+)
+
+
+def parse_broadcast_command(text, command='broadcast'):
+    """Parse optional --label=... without rebuilding or flattening multiline body text."""
+    remainder = extract_raw_command_body(text, command=command)
+    label = None
+    quoted = _LABEL_QUOTED_RE.match(remainder)
+    if quoted:
+        raw_label = quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
+        label = normalize_label(raw_label)
+        remainder = remainder[quoted.end():]
+    else:
+        plain = _LABEL_PLAIN_RE.match(remainder)
+        if plain:
+            label = normalize_label(plain.group(1))
+            remainder = remainder[plain.end():]
+    body = remainder.rstrip()
+    return label, body
 
 
 def topic_title(row):
@@ -157,6 +228,11 @@ def profile_text(row, accounts=(), labels=(), notes=(), deposits=()):
     )[:3950]
 
 
+def profile_content_hash(body):
+    """Stable digest used to skip redundant profile edit_message_text API calls."""
+    return hashlib.sha256(str(body or '').encode('utf-8')).hexdigest()
+
+
 def escape_text(value):
     return html.escape(str(value), quote=False)
 
@@ -165,15 +241,142 @@ def retry_delay(attempt):
     return min(3600, 2 ** min(int(attempt), 10))
 
 
-def is_permanent_error(error):
-    msg = str(error).casefold()
-    return any(s in msg for s in (
-        'bot was blocked', 'user is deactivated', 'chat not found', 'user not found',
-        'message to copy not found', "message can't be copied", 'message can not be copied',
-        'not enough rights', 'bot is not a member', 'forbidden', 'message_id_invalid',
-    ))
+def _percentile(sorted_values, fraction):
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    idx = (len(sorted_values) - 1) * float(fraction)
+    lo = int(idx)
+    hi = min(len(sorted_values) - 1, lo + 1)
+    weight = idx - lo
+    return float(sorted_values[lo] * (1.0 - weight) + sorted_values[hi] * weight)
 
 
-def is_topic_missing(error):
-    msg = str(error).casefold()
-    return any(s in msg for s in ('message thread not found', 'thread_not_found', 'forum topic not found', 'topic_closed', 'topic is closed'))
+def compute_support_latency_summary(records):
+    """Aggregate Telegram transport delivery latency separately from human staff response time.
+
+    Each record is a mapping containing:
+      - direction: 'customer' | 'staff' | 'shortcut'
+      - state: outbox job state
+      - created_at: datetime
+      - first_attempt_at: datetime | None
+      - delivered_at: datetime | None
+      - delivery_verified: bool | None
+
+    Unverified historical 'sent' rows are counted separately under legacy_unverified_jobs
+    and excluded from verified transport latency percentiles.
+    """
+    verified_e2e = []
+    verified_queue_wait = []
+    legacy_unverified = 0
+    failed = 0
+    uncertain = 0
+    by_direction = {}
+
+    for rec in records:
+        direction = rec.get('direction')
+        if direction not in ('customer', 'staff', 'shortcut'):
+            continue
+        bucket = by_direction.setdefault(direction, {
+            'verified_jobs': 0,
+            'legacy_unverified_jobs': 0,
+            'e2e_samples': [],
+            'queue_wait_samples': [],
+        })
+        state = rec.get('state')
+        if state == 'dead':
+            failed += 1
+            continue
+        if state == 'uncertain':
+            uncertain += 1
+            continue
+        if state != 'sent' or rec.get('delivered_at') is None or rec.get('created_at') is None:
+            continue
+        if rec.get('delivery_verified') is not True:
+            legacy_unverified += 1
+            bucket['legacy_unverified_jobs'] += 1
+            continue
+        e2e = max(0.0, (rec['delivered_at'] - rec['created_at']).total_seconds())
+        verified_e2e.append(e2e)
+        bucket['verified_jobs'] += 1
+        bucket['e2e_samples'].append(e2e)
+        if rec.get('first_attempt_at') is not None:
+            qwait = max(0.0, (rec['first_attempt_at'] - rec['created_at']).total_seconds())
+            verified_queue_wait.append(qwait)
+            bucket['queue_wait_samples'].append(qwait)
+
+    verified_e2e.sort()
+    verified_queue_wait.sort()
+    per_dir = {}
+    for direction, bucket in by_direction.items():
+        e2e_sorted = sorted(bucket['e2e_samples'])
+        qw_sorted = sorted(bucket['queue_wait_samples'])
+        per_dir[direction] = {
+            'verified_jobs': bucket['verified_jobs'],
+            'legacy_unverified_jobs': bucket['legacy_unverified_jobs'],
+            'median_transport_seconds': _percentile(e2e_sorted, 0.5),
+            'p95_transport_seconds': _percentile(e2e_sorted, 0.95),
+            'max_transport_seconds': float(e2e_sorted[-1]) if e2e_sorted else None,
+            'median_queue_wait_seconds': _percentile(qw_sorted, 0.5),
+            'p95_queue_wait_seconds': _percentile(qw_sorted, 0.95),
+        }
+
+    return {
+        'metric_scope': 'telegram_transport_latency_only',
+        'includes_human_response_time': False,
+        'verified_delivered_jobs': len(verified_e2e),
+        'legacy_unverified_jobs': legacy_unverified,
+        'failed_jobs': failed,
+        'uncertain_jobs': uncertain,
+        'median_transport_seconds': _percentile(verified_e2e, 0.5),
+        'p95_transport_seconds': _percentile(verified_e2e, 0.95),
+        'max_transport_seconds': float(verified_e2e[-1]) if verified_e2e else None,
+        'median_queue_wait_seconds': _percentile(verified_queue_wait, 0.5),
+        'p95_queue_wait_seconds': _percentile(verified_queue_wait, 0.95),
+        'by_direction': per_dir,
+    }
+
+
+__all__ = [
+    'SUFFIX_GAMES',
+    'GAME_ALIASES',
+    'CapturedAccount',
+    'short',
+    'parse_game',
+    'parse_source',
+    'normalize_label',
+    'label_display',
+    'normalize_game',
+    'normalize_workflow',
+    'safe_username',
+    'infer_game',
+    'parse_account_template',
+    'redact_account_credentials',
+    'extract_raw_command_body',
+    'parse_broadcast_command',
+    'topic_title',
+    'profile_text',
+    'profile_content_hash',
+    'escape_text',
+    'retry_delay',
+    'compute_support_latency_summary',
+    'normalized_telegram_error',
+    'is_not_modified',
+    'is_not_closed',
+    'is_topic_closed',
+    'is_topic_definitively_missing',
+    'is_topic_missing',
+    'is_profile_message_missing',
+    'is_source_message_missing',
+    'is_unreachable_player',
+    'is_permission_error',
+    'is_permanent_error',
+    'is_transient_network_error',
+    'is_ambiguous_send_error',
+    'is_definitive_api_rejection',
+    'classify_telegram_error',
+    'retry_after_seconds',
+    'redact_secrets',
+    'sanitize_error',
+]

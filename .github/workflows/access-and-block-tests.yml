@@ -18,7 +18,7 @@ jobs:
           python -m pip install -r requirements.txt pytest
       - name: Compile Python source
         run: |
-          python -m compileall -q bot.py crm.py database.py settings.py tests
+          python -m compileall -q bot.py crm.py database.py delivery_types.py delivery_workers.py security.py settings.py telegram_errors.py tests
           if [ -f crm_runtime.py ]; then python -m compileall -q crm_runtime.py; fi
       - name: Run regression tests
         run: python -m pytest -q

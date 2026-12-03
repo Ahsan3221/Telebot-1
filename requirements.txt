@@ -1,3 +1,4 @@
 # Tested against python-telegram-bot 22.x APIs. Review dependency bumps before deployment.
 python-telegram-bot==22.5
 psycopg2-binary==2.9.10
+cryptography==44.0.3

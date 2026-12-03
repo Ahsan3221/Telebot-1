@@ -14,3 +14,7 @@ support_data.json
 # Old Windows launch scripts
 Setup.bat
 run_bot.bat
+# Local JUnit test reports
+offline-test-results.xml
+postgres-test-results.xml
+legacy-migration-test-results.xml
