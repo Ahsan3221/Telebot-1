@@ -9,7 +9,7 @@
 - Automatic game username/password capture from authorized staff's normal message templates
 - Recognizes `3s`, `33s`, `333s`, `3fk`, `3u`, `3v`, `3j`, `3r`, `3gv`, `3mw`, `3cm` and repeats of 3
 - Pinned customer profile, `/accounts`, `/setaccount`, `/findaccount`, `/label`, `/unlabel`, `/note`, `/history`
-- Role-based permissions, opted-in broadcasts, persistent delivery queue, retries and privacy requests
+- Role-based permissions, preview-confirmed broadcasts (recognizing Facebook onboarding consent with manual removal support), four-worker persistent delivery queue, silent staff maintenance notifications, retries and privacy requests
 
 ## Environment for Railway
 
@@ -35,9 +35,9 @@ Staff sends the normal account message inside the customer's topic:
 Log in and let me know if you need help ❤️✨
 ```
 
-The bot recognizes Firekirin and saves the exact username and password to the customer's PostgreSQL record. `/accounts` displays saved credentials to authorized staff.
+The bot recognizes Firekirin and saves the exact username to the customer's PostgreSQL record. `/accounts` lists saved game usernames and credential status without displaying plaintext passwords in shared staff topics.
 
-**Game passwords are stored in plaintext** by request. Restrict PostgreSQL access and never commit database credentials to GitHub.
+**Optional encrypted credential storage is disabled by default** (`ACCOUNT_SECRET_STORAGE_ENABLED=false`). Legacy plaintext records are preserved non-destructively until separately migrated; see `MIGRATION_AND_DEPLOYMENT.md` for Fernet encryption options. Restrict PostgreSQL access and never commit database credentials to GitHub.
 
 ## Backups and safety
 

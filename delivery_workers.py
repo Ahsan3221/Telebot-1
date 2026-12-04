@@ -329,8 +329,6 @@ def _check_eligibility_row(row, direction: str) -> str | None:
             return "customer_opted_out"
         if row.get("bot_blocked"):
             return "telegram_unreachable"
-        if not row.get("marketing_opt_in"):
-            return "consent_not_confirmed"
     return None
 
 

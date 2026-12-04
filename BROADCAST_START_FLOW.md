@@ -1,14 +1,14 @@
-# Broadcast eligibility after /start
+# Broadcast Eligibility & Onboarding Workflow
 
 **Operational behavior**
-- A first-time user who sends `/start` is added to the bot's eligible broadcast audience automatically, after the support record is created.
-- The customer receives **no extra opt-in notice, popup or buttons**. The existing welcome text and bonus/game selection remain unchanged.
-- `/optin` is no longer a registered customer command.
-- `/optout` is not shown in the bot's command menu; the underlying command still functions when a customer types it explicitly, so requests to stop updates continue to be respected.
-- Blocked customers, customers who opted out, and failed Telegram delivery targets are excluded as before. Sending a broadcast still requires the authorized staff member to confirm a preview; broadcast messages are paced with at least one second between sends.
+- Customers are transferred from Facebook to Telegram after promotional notification consent has already been obtained during onboarding.
+- First-time users who send `/start` or a private support message receive **no extra Telegram opt-in prompt, popup, or buttons**. Existing welcome text and bonus/game selection menus remain unchanged.
+- Customer-facing `/optin` and `/optout` commands have been removed from command handlers, Telegram public command menus, `/help`, and `/privacy`.
+- Registration creates or updates customer metadata without fabricating synthetic `marketing_opt_in = TRUE` / `consent_updated_at` timestamps and never resets a previously recorded `marketing_opted_out = TRUE` withdrawal.
+- Broadcast preview (`broadcast_draft`), confirmation (`broadcast_confirm`), and transactional pre-send delivery authorization (`outbox_authorize_and_mark_sending` / `_check_eligibility_row`) share one consistent predicate: `NOT is_blocked AND NOT bot_blocked AND NOT marketing_opted_out`.
+- Pre-existing non-opted-out customer records (`marketing_opt_in = FALSE, marketing_opted_out = FALSE`) remain eligible without requiring duplicate Telegram enrollment or mutating stored legacy flags.
+- Manual unsubscribe requests and customer removals are managed by the owner: setting `marketing_opted_out = TRUE` via `Database.opt_in(uid, False)` stops future broadcasts and cancels pending/pre-sending queued broadcast jobs while keeping support active; `/block` suspends both support and broadcasts; customer `/delete_data` removes the customer profile, queued jobs, and support topic.
+- Sending a broadcast still requires the authorized staff member who drafted it to confirm the preview before queueing; customer broadcast deliveries remain paced at a minimum of `1.0` second (`BROADCAST_GAP_SECONDS`) on the dedicated notification worker.
 
-**Legacy user limitation**
-Existing `marketing_opt_in=FALSE` records are kept excluded. The old data does not distinguish a default false value from a customer's previous `/optout`. Automatically forcing every legacy false record to true would silently override past opt-outs. A customer who wants to resume messages can request re-subscription through support; no automatic backfill is performed.
-
-**After Railway deployment**
-Check the bot's /start with a test Telegram account not previously registered in that bot, then use /broadcast from the authorized staff group. Check the preview recipient count, send a small test first and verify that no legacy opt-outs or blocked accounts are included. Source updates alone do not confirm that Railway has redeployed.
+**Important operational assumption**
+Telegram does not provide cryptographic proof that a user who discovers the bot outside the Facebook onboarding link (for example via organic username search or a website referral link) previously granted Facebook consent. Restricting bot onboarding links to consented transfers and promptly recording manual removal requests remain operator responsibilities.

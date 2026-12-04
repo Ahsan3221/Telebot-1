@@ -19,7 +19,7 @@ All listed IDs can use customer management and CRM functions, including broadcas
 /broadcast --label=VIP Hello {name}, an update for you.
 ```
 
-A preview appears; **the same staff member who created the draft** must tap Confirm or Cancel. Only customers who have opted in using `/optin` and who are not blocked will be queued. The bot respects `/optout`, including requests made after a broadcast is queued.
+A preview appears; **the same staff member who created the draft** must tap Confirm or Cancel. WishWheel recognizes promotional consent obtained during Facebook onboarding without requiring a separate Telegram opt-in step; all non-blocked, reachable customers without withdrawn consent (`NOT is_blocked AND NOT bot_blocked AND NOT marketing_opted_out`) are queued. Withdrawn consent recorded through the owner's manual unsubscribe workflow (`marketing_opted_out = TRUE` via `Database.opt_in(uid, False)`) is respected across preview, confirmation, and pre-send delivery, including cancelling pending and pre-sending queued broadcast jobs.
 
 `BROADCAST_GAP_SECONDS=1.0` means at least one second **between broadcast deliveries in this bot worker**; lower old values are automatically clamped to one second. Telegram API rate limits and retries may make actual delivery slower. Already queued messages may be dropped if a customer becomes blocked.
 
@@ -37,7 +37,7 @@ Anywhere inside the authorized staff group:
 /unblock 123456789
 ```
 
-Block means bot-level support suspension; it does not ban the Telegram account or block other bots. It prevents new support messages, game-selection/start interactions, and queued delivery to/from the customer, including broadcasts. The blocked flag persists in PostgreSQL and is visible in the pinned customer profile; all changes are audited. Customers can still use `/privacy`, `/optout` and `/delete_data` to exercise data/privacy rights. Unblock restores messaging.
+Block means bot-level support suspension; it does not ban the Telegram account or block other bots. It prevents new support messages, game-selection/start interactions, and queued delivery to/from the customer, including broadcasts. The blocked flag persists in PostgreSQL and is visible in the pinned customer profile; all changes are audited. Customers can still use `/privacy` and `/delete_data` to exercise data/privacy rights, or contact support to request manual removal from promotional updates. Unblock restores messaging.
 
 ## Deployment
 

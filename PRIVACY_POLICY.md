@@ -18,7 +18,7 @@ We use this information to route support conversations to our staff, maintain cu
 
 ## Optional messages
 
-The bot will send optional broadcasts only if a customer chooses `/optin`. Customers can withdraw permission with `/optout` at any time. These choices do not affect their ability to request support.
+The bot recognizes promotional notification consent obtained during customer onboarding (such as Facebook-to-Telegram transfer). Customers can contact support at any time to request manual removal from promotional updates, or use `/delete_data` to request deletion of their bot profile. Withdrawing broadcast consent does not affect a customer's ability to request support.
 
 ## Service providers and storage
 

@@ -117,7 +117,9 @@ def test_optout_prevents_queued_broadcast_and_returns_skipped(monkeypatch):
     api.send_message.assert_not_awaited()
 
 
-def test_missing_consent_skips_optional_broadcast(monkeypatch):
+def test_existing_onboarding_consent_delivers_without_separate_optin(monkeypatch):
+    """Legacy/Facebook-onboarded customer (marketing_opt_in=False, marketing_opted_out=False)
+    is eligible for broadcast delivery without duplicate Telegram /optin."""
     bot = load_bot_stubbed(monkeypatch)
     db = types.SimpleNamespace(
         user=AsyncMock(
@@ -130,6 +132,32 @@ def test_missing_consent_skips_optional_broadcast(monkeypatch):
             }
         )
     )
+    api = types.SimpleNamespace(send_message=AsyncMock(return_value=types.SimpleNamespace(message_id=654)))
+    s = types.SimpleNamespace(db=db, cfg=types.SimpleNamespace(group_id=-10088))
+    result = asyncio.run(
+        bot.deliver_job(
+            types.SimpleNamespace(bot=api),
+            s,
+            {"user_id": 77, "direction": "broadcast", "body": "Promo"},
+        )
+    )
+    assert result == DeliveryResult(DeliveryOutcome.SENT, telegram_message_id=654)
+    api.send_message.assert_awaited_once_with(chat_id=77, text="Promo")
+
+
+def test_unreachable_customer_skips_broadcast(monkeypatch):
+    bot = load_bot_stubbed(monkeypatch)
+    db = types.SimpleNamespace(
+        user=AsyncMock(
+            return_value={
+                "topic_id": 918,
+                "marketing_opt_in": True,
+                "marketing_opted_out": False,
+                "is_blocked": False,
+                "bot_blocked": True,
+            }
+        )
+    )
     api = types.SimpleNamespace(send_message=AsyncMock())
     s = types.SimpleNamespace(db=db, cfg=types.SimpleNamespace(group_id=-10088))
     result = asyncio.run(
@@ -139,5 +167,21 @@ def test_missing_consent_skips_optional_broadcast(monkeypatch):
             {"user_id": 77, "direction": "broadcast", "body": "Promo"},
         )
     )
-    assert result == DeliveryResult(DeliveryOutcome.SKIPPED, "consent_not_confirmed")
+    assert result == DeliveryResult(DeliveryOutcome.SKIPPED, "telegram_unreachable")
+    api.send_message.assert_not_awaited()
+
+
+def test_deleted_customer_skips_pending_broadcast(monkeypatch):
+    bot = load_bot_stubbed(monkeypatch)
+    db = types.SimpleNamespace(user=AsyncMock(return_value=None))
+    api = types.SimpleNamespace(send_message=AsyncMock())
+    s = types.SimpleNamespace(db=db, cfg=types.SimpleNamespace(group_id=-10088))
+    result = asyncio.run(
+        bot.deliver_job(
+            types.SimpleNamespace(bot=api),
+            s,
+            {"user_id": 77, "direction": "broadcast", "body": "Promo"},
+        )
+    )
+    assert result == DeliveryResult(DeliveryOutcome.SKIPPED, "customer_not_found")
     api.send_message.assert_not_awaited()

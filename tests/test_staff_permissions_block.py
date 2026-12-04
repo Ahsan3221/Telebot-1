@@ -150,7 +150,10 @@ def test_blocked_inbound_and_queued_deliveries_are_rejected():
     workers = (ROOT / "delivery_workers.py").read_text(encoding="utf-8")
     db = (ROOT / "database.py").read_text(encoding="utf-8")
     assert 'row.get("is_blocked")' in workers
+    assert 'job.get("is_blocked")' in workers
     assert "if await _reject_blocked(update, context):" in source
     assert '("is_blocked", "BOOLEAN NOT NULL DEFAULT FALSE")' in db
-    assert "AND NOT is_blocked" in db
+    assert db.count("WHERE NOT is_blocked") >= 4
+    assert 'customer.get("is_blocked")' in db
+    assert 'existing.get("is_blocked")' in db
     assert "async def set_blocked" in db

@@ -4,7 +4,7 @@
 
 **About (example):** Customer support, game selection and account assistance for WishWheel.
 
-**Description (example):** Message our support team here. Your conversation is routed privately to authorized staff. Use /privacy for data practices, /delete_data for deletion requests, or /optout to stop optional updates.
+**Description (example):** Message our support team here. Your conversation is routed privately to authorized staff. Use /privacy for data practices or /delete_data for deletion requests.
 
 **Suggested public commands:**
 
@@ -14,8 +14,6 @@
 - `support` — Reach staff
 - `privacy` — Privacy policy
 - `delete_data` — Delete your records
-- `optin` — Subscribe to updates
-- `optout` — Stop optional updates
 
 Set the Telegram privacy policy URL to your actual published policy. The internal staff commands are registered for the support chat by the bot, not public customer menu.
 

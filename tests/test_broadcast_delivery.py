@@ -1,4 +1,4 @@
-"""Broadcast regression checks: affirmative consent, preview/confirm,
+"""Broadcast regression checks: consistent onboarding eligibility, preview/confirm,
 status diagnostics, claim fencing, and separate durable staff-topic mirrors."""
 import ast
 import asyncio
@@ -25,11 +25,11 @@ def test_valid_python_and_commands():
     assert '"bcheck": broadcast_check' in SRC
 
 
-def test_db_enforces_affirmative_consent_and_oldest_first_ordering():
-    assert DB.count("WHERE marketing_opt_in = TRUE") >= 4
-    assert "AND NOT is_blocked" in DB
-    assert "AND NOT bot_blocked" in DB
-    assert "AND NOT marketing_opted_out" in DB
+def test_db_enforces_consistent_eligibility_and_oldest_first_ordering():
+    assert "WHERE marketing_opt_in = TRUE" not in DB
+    assert DB.count("WHERE NOT is_blocked") >= 4
+    assert DB.count("AND NOT bot_blocked") >= 4
+    assert DB.count("AND NOT marketing_opted_out") >= 4
     assert "ORDER BY last_seen ASC, topic_id ASC, user_id ASC" in DB
     assert "ON CONFLICT (idempotency_key) DO NOTHING" in DB
 
@@ -149,7 +149,10 @@ def test_broadcast_command_creates_preview_draft_and_confirm_wakes_notification_
         # Explicit preview/confirmation required: must NOT immediately queue!
         db.broadcast_confirm.assert_not_awaited()
         state.broadcast_wakeup.set.assert_not_called()
-        assert "BROADCAST DRAFT #22" in message.reply_text.await_args.args[0]
+        preview_text = message.reply_text.await_args.args[0]
+        assert "BROADCAST DRAFT #22" in preview_text
+        assert "Eligible recipients: 127" in preview_text
+        assert "opted-in" not in preview_text.lower()
 
         q = SimpleNamespace(data="bc:yes:22", answer=AsyncMock(), edit_message_text=AsyncMock())
         click = SimpleNamespace(
@@ -160,6 +163,7 @@ def test_broadcast_command_creates_preview_draft_and_confirm_wakes_notification_
         )
         await runtime.broadcast_callback(click, context)
         db.broadcast_confirm.assert_awaited_once_with(22, 12, True)
+        assert "queued for 127 eligible customers" in q.edit_message_text.await_args.args[0]
         state.broadcast_wakeup.set.assert_called_once()
         state.support_wakeup.set.assert_not_called()
 

@@ -509,8 +509,6 @@ class StatefulPass2DB:
                 skip = "customer_opted_out"
             elif u.get("bot_blocked"):
                 skip = "telegram_unreachable"
-            elif not u.get("marketing_opt_in"):
-                skip = "consent_not_confirmed"
         if skip is not None:
             j["state"] = STATE_SKIPPED
             j["skip_reason"] = skip
@@ -660,7 +658,8 @@ def test_optout_after_claim_before_external_send_skips_without_sending():
         assert db.broadcasts[bid]["state"] == BROADCAST_COMPLETED_WITH_SKIPS
         api.send_message.assert_not_awaited()
 
-        # Case B: /optout runs while a broadcast job is in processing (pre-sending phase) -> cancels it immediately.
+        # Case B: Manual unsubscribe (db.opt_in(uid, False)) runs while a broadcast job is in
+        # processing (pre-sending phase) -> cancels it immediately.
         db.users[101]["marketing_opt_in"] = True
         db.users[101]["marketing_opted_out"] = False
         bid2 = db.create_broadcast(queued_count=1)

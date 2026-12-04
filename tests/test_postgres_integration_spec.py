@@ -168,17 +168,21 @@ def test_pg_atomic_incoming_dedup_request_key_reconciliation_and_cascade(pg_db):
         assert r2["status"] == "duplicate" and r2["job_id"] is None
 
         # Duplicate broadcast command request_key is deduplicated by partial unique index.
-        d1 = await pg_db.broadcast_draft(1, "Line 1\nLine 2", None, request_key="pg-spec-req-1")
-        d2 = await pg_db.broadcast_draft(1, "Line 1\nLine 2", None, request_key="pg-spec-req-1")
+        d1 = await pg_db.broadcast_draft(
+            1, "Line 1\nLine 2", "unassigned_spec_label", request_key="pg-spec-req-1"
+        )
+        d2 = await pg_db.broadcast_draft(
+            1, "Line 1\nLine 2", "unassigned_spec_label", request_key="pg-spec-req-1"
+        )
         assert d1["duplicate"] is False
         assert d2["duplicate"] is True and d2["id"] == d1["id"]
 
         # Zero-recipient confirmation reconciles immediately to completed with original_recorded provenance.
         zero_count = await pg_db.broadcast_confirm(d1["id"], 1, True)
-        if zero_count == 0:
-            rep = await pg_db.broadcast_report(d1["id"])
-            assert rep["status"] == BROADCAST_COMPLETED
-            assert rep["queued_count_source"] == COUNT_SOURCE_ORIGINAL
+        assert zero_count == 0
+        rep = await pg_db.broadcast_report(d1["id"])
+        assert rep["status"] == BROADCAST_COMPLETED
+        assert rep["queued_count_source"] == COUNT_SOURCE_ORIGINAL
 
         # Privacy delete removes legacy topics row and cascades outbox/profile_queue/child rows.
         await pg_db.assign_topic(uid, 76543)

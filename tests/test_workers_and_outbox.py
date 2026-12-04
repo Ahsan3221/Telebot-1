@@ -668,18 +668,20 @@ def test_temporary_telegram_error_does_not_recreate_topic():
 def test_delivery_outcomes_never_falsely_mark_sent_or_mirror_skips_and_failures():
     async def case():
         db = FakeDatabase()
-        bid = db.create_broadcast(queued_count=5)
+        bid = db.create_broadcast(queued_count=6)
         db.seed_user(1, topic_id=101, is_blocked=True, marketing_opt_in=True)
         db.seed_user(2, topic_id=102, marketing_opt_in=True, marketing_opted_out=True)
         db.seed_user(3, topic_id=103, marketing_opt_in=False, marketing_opted_out=False)
         db.seed_user(4, topic_id=104, marketing_opt_in=True, marketing_opted_out=False)
         db.seed_user(5, topic_id=105, marketing_opt_in=True, marketing_opted_out=False)
+        db.seed_user(6, topic_id=106, bot_blocked=True, marketing_opt_in=True)
 
         j_blocked = await db.outbox_enqueue(1, "broadcast", body="Hi", key=f"broadcast:{bid}:1", broadcast_id=bid)
         j_optout = await db.outbox_enqueue(2, "broadcast", body="Hi", key=f"broadcast:{bid}:2", broadcast_id=bid)
-        j_noconsent = await db.outbox_enqueue(3, "broadcast", body="Hi", key=f"broadcast:{bid}:3", broadcast_id=bid)
+        j_legacy_ok = await db.outbox_enqueue(3, "broadcast", body="Hi", key=f"broadcast:{bid}:3", broadcast_id=bid)
         j_failed = await db.outbox_enqueue(4, "broadcast", body="Hi", key=f"broadcast:{bid}:4", broadcast_id=bid)
         j_sent = await db.outbox_enqueue(5, "broadcast", body="Hi", key=f"broadcast:{bid}:5", broadcast_id=bid)
+        j_unreachable = await db.outbox_enqueue(6, "broadcast", body="Hi", key=f"broadcast:{bid}:6", broadcast_id=bid)
 
         async def fake_send(chat_id, text):
             if chat_id == 4:
@@ -704,19 +706,23 @@ def test_delivery_outcomes_never_falsely_mark_sent_or_mirror_skips_and_failures(
         assert db.outbox[j_blocked]["skip_reason"] == "customer_blocked"
         assert db.outbox[j_optout]["state"] == STATE_SKIPPED
         assert db.outbox[j_optout]["skip_reason"] == "customer_opted_out"
-        assert db.outbox[j_noconsent]["state"] == STATE_SKIPPED
-        assert db.outbox[j_noconsent]["skip_reason"] == "consent_not_confirmed"
+        assert db.outbox[j_unreachable]["state"] == STATE_SKIPPED
+        assert db.outbox[j_unreachable]["skip_reason"] == "telegram_unreachable"
+        # Existing Facebook-onboarded customer (opt_in=False, opted_out=False) delivers without /optin.
+        assert db.outbox[j_legacy_ok]["state"] == STATE_SENT
+        assert db.outbox[j_legacy_ok]["delivery_verified"] is True
+        assert db.outbox[j_legacy_ok]["telegram_message_id"] == 6003
         assert db.outbox[j_failed]["state"] == STATE_DEAD
         assert db.users[4]["bot_blocked"] is True
         assert db.outbox[j_sent]["state"] == STATE_SENT
         assert db.outbox[j_sent]["delivery_verified"] is True
         assert db.outbox[j_sent]["telegram_message_id"] == 6005
 
-        # Mirror job exists ONLY for the confirmed SENT delivery!
-        assert list(db.mirrors.keys()) == [j_sent]
+        # Mirror jobs exist ONLY for the confirmed SENT deliveries!
+        assert sorted(db.mirrors.keys()) == sorted([j_legacy_ok, j_sent])
         assert j_blocked not in db.mirrors
         assert j_optout not in db.mirrors
-        assert j_noconsent not in db.mirrors
+        assert j_unreachable not in db.mirrors
         assert j_failed not in db.mirrors
         assert db.broadcasts[bid]["state"] == BROADCAST_COMPLETED_WITH_ERRORS
 

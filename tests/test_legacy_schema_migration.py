@@ -490,9 +490,10 @@ def test_legacy_topics_without_on_delete_cascade_privacy_deletion_and_customer_i
         db.close()
 
 
-def test_legacy_migrated_registration_does_not_grant_promotional_consent():
-    """Verify /start registration on a migrated WishWheel DB never silently grants
-    promotional consent while preserving existing opt-in and opt-out settings."""
+def test_legacy_migrated_onboarding_consent_eligibility_and_optout_preservation():
+    """Verify Facebook onboarding consent is recognized for both legacy and new customers
+    without duplicate Telegram /optin, while withdrawn opt-outs remain strictly preserved
+    across /start, broadcast preview, confirmation, and pre-send delivery authorization."""
     _reset_and_init_baseline_schema(TEST_DB_URL, topics_cascade=True)
 
     conn = psycopg2.connect(TEST_DB_URL)
@@ -502,7 +503,7 @@ def test_legacy_migrated_registration_does_not_grant_promotional_consent():
                 f"""INSERT INTO {U}(user_id, name, username, topic_id, marketing_opt_in, marketing_opted_out) VALUES
                     (3001, 'Existing OptIn', 'optin_u', 7001, TRUE, FALSE),
                     (3002, 'Existing OptOut', 'optout_u', 7002, FALSE, TRUE),
-                    (3003, 'Existing Neutral', 'neutral_u', 7003, FALSE, FALSE)"""
+                    (3003, 'Legacy Onboarded', 'legacy_u', 7003, FALSE, FALSE)"""
             )
             cur.execute(
                 f"INSERT INTO {T}(topic_id, user_id) VALUES (7001, 3001), (7002, 3002), (7003, 3003)"
@@ -568,33 +569,47 @@ def test_legacy_migrated_registration_does_not_grant_promotional_consent():
                 )
                 await bot.customer_start(upd, ctx)
 
-            # Brand-new customer registers via /start
+            # Brand-new Facebook-transferred customer registers via /start
             await run_start(3004, "Brand New Player", "newplayer")
-            # Existing opted-in and opted-out customers run /start again
+            # Returning opted-in, manually unsubscribed, and legacy customers run /start again
             await run_start(3001, "Existing OptIn", "optin_u")
             await run_start(3002, "Existing OptOut", "optout_u")
+            await run_start(3003, "Legacy Onboarded", "legacy_u")
 
             new_user = await db.user(3004)
             optin_user = await db.user(3001)
             optout_user = await db.user(3002)
+            legacy_user = await db.user(3003)
             assert new_user is not None
+            # Registration does NOT fabricate synthetic marketing_opt_in=TRUE or consent_updated_at
             assert new_user["marketing_opt_in"] is False
             assert new_user["marketing_opted_out"] is False
-            assert optin_user["marketing_opt_in"] is True
-            assert optin_user["marketing_opted_out"] is False
-            assert optout_user["marketing_opt_in"] is False
-            assert optout_user["marketing_opted_out"] is True
+            assert new_user["consent_updated_at"] is None
+            # Existing rows keep their exact stored flags without overwriting
+            assert (optin_user["marketing_opt_in"], optin_user["marketing_opted_out"]) == (True, False)
+            assert (optout_user["marketing_opt_in"], optout_user["marketing_opted_out"]) == (False, True)
+            assert (legacy_user["marketing_opt_in"], legacy_user["marketing_opted_out"]) == (False, False)
 
-            # Only affirmatively opted-in customer (3001) is eligible for promotional broadcast
+            # Preview and confirmation consistently include 3001, legacy 3003, and new 3004; exclude withdrawn 3002
             draft = await db.broadcast_draft(8001, "Promo check", None, request_key="legacy-consent-check-1")
-            assert draft["eligible_count"] == 1
+            assert draft["eligible_count"] == 3
             queued = await db.broadcast_confirm(draft["id"], 8001, True)
-            assert queued == 1
+            assert queued == 3
             st_new = await db.broadcast_report(draft["id"])
             assert st_new["queued_count_source"] == COUNT_SOURCE_ORIGINAL
 
-            # Explicit opt-in enrolls 3004 for future broadcasts
-            await db.opt_in(3004, True)
+            # Pre-send authorization passes for all 3 (including legacy 3003 with marketing_opt_in=False)
+            authorized_uids = set()
+            for _ in range(3):
+                claimed = await db.outbox_claim(NOTIFICATION_DIRECTIONS)
+                assert claimed is not None
+                auth = await db.outbox_authorize_and_mark_sending(claimed["id"], claimed["claim_token"])
+                assert auth["status"] == "authorized"
+                authorized_uids.add(int(claimed["user_id"]))
+            assert authorized_uids == {3001, 3003, 3004}
+
+            # Manual unsubscribe (db.opt_in(uid, False)) removes 3003 from subsequent drafts
+            await db.opt_in(3003, False)
             draft2 = await db.broadcast_draft(8001, "Promo check 2", None, request_key="legacy-consent-check-2")
             assert draft2["eligible_count"] == 2
 

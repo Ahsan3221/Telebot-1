@@ -549,8 +549,11 @@ class Database:
         touch=True,
         clear_bot_blocked=False,
     ):
-        """Upsert customer metadata without altering block or marketing consent flags.
+        """Upsert customer metadata without fabricating consent flags or altering withdrawals.
 
+        Leaves marketing_opt_in / marketing_opted_out / consent_updated_at untouched on
+        both insert (schema defaults) and conflict update so arbitrary arrivals do not
+        fabricate synthetic opt-in timestamps and prior opt-out withdrawals persist.
         bot_blocked is ONLY cleared when clear_bot_blocked=True (direct private customer activity).
         """
         def fn(cur):
@@ -2042,7 +2045,7 @@ class Database:
     async def outbox_authorize_and_mark_sending(self, job_id, claim_token, *, lease_seconds=None):
         """Transactionally re-verify claim ownership and live customer eligibility immediately before send.
 
-        If eligibility no longer holds (blocked, opted out, missing consent, unreachable, deleted),
+        If eligibility no longer holds (blocked, opted out, unreachable, deleted),
         atomically records state='skipped' and reconciles any parent broadcast in the same transaction.
         Otherwise transitions delivery_phase='sending' and refreshes the lease.
         """
@@ -2050,7 +2053,7 @@ class Database:
 
         def fn(cur):
             # Acquire row locks in canonical order ({U} -> {O} -> {B}) to prevent
-            # AB-BA deadlocks with concurrent /optout or /block transactions.
+            # AB-BA deadlocks with concurrent manual unsubscribe or /block transactions.
             cur.execute(
                 f"SELECT user_id FROM {O} WHERE id = %s",
                 (int(job_id),),
@@ -2094,8 +2097,6 @@ class Database:
                     skip_reason = "customer_opted_out"
                 elif customer.get("bot_blocked"):
                     skip_reason = "telegram_unreachable"
-                elif not customer.get("marketing_opt_in"):
-                    skip_reason = "consent_not_confirmed"
 
             if skip_reason is not None:
                 cur.execute(
@@ -3129,8 +3130,8 @@ class Database:
     async def broadcast_draft(self, author, body, label, *, request_key=None, ttl_seconds=900):
         """Create an expiring broadcast draft with idempotent request_key deduplication.
 
-        Requires affirmative marketing consent (marketing_opt_in = TRUE) and excludes
-        opted-out, staff-blocked, and Telegram-unreachable customers.
+        Recognizes valid promotional consent obtained during Facebook onboarding and excludes
+        opted-out (withdrawn consent), staff-blocked, and Telegram-unreachable customers.
         """
         ttl = max(60, int(ttl_seconds or 900))
 
@@ -3169,8 +3170,7 @@ class Database:
             if label:
                 cur.execute(
                     f"""SELECT COUNT(*) AS c FROM {U}
-                        WHERE marketing_opt_in = TRUE
-                          AND NOT is_blocked
+                        WHERE NOT is_blocked
                           AND NOT bot_blocked
                           AND NOT marketing_opted_out
                           AND EXISTS(SELECT 1 FROM {L} WHERE user_id={U}.user_id AND LOWER(label)=LOWER(%s))""",
@@ -3179,8 +3179,7 @@ class Database:
             else:
                 cur.execute(
                     f"""SELECT COUNT(*) AS c FROM {U}
-                        WHERE marketing_opt_in = TRUE
-                          AND NOT is_blocked
+                        WHERE NOT is_blocked
                           AND NOT bot_blocked
                           AND NOT marketing_opted_out"""
                 )
@@ -3224,8 +3223,7 @@ class Database:
             if label:
                 cur.execute(
                     f"""SELECT user_id, name FROM {U}
-                        WHERE marketing_opt_in = TRUE
-                          AND NOT is_blocked
+                        WHERE NOT is_blocked
                           AND NOT bot_blocked
                           AND NOT marketing_opted_out
                           AND EXISTS(SELECT 1 FROM {L} WHERE user_id={U}.user_id AND LOWER(label)=LOWER(%s))
@@ -3235,8 +3233,7 @@ class Database:
             else:
                 cur.execute(
                     f"""SELECT user_id, name FROM {U}
-                        WHERE marketing_opt_in = TRUE
-                          AND NOT is_blocked
+                        WHERE NOT is_blocked
                           AND NOT bot_blocked
                           AND NOT marketing_opted_out
                         ORDER BY last_seen ASC, topic_id ASC, user_id ASC"""
